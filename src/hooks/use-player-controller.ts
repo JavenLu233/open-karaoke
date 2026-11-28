@@ -20,6 +20,7 @@ import {
   type RecordingSettings,
 } from '../services/media-recorder';
 import { Mp4Converter } from '../services/mp4-converter';
+import { deserializeAssetGroup, serializeAssetGroup } from '../services/asset-clipboard';
 import type { LyricLine, NoticeTone } from '../types';
 import { drawCanvasFrame, type CanvasElements } from '../canvas/canvas-renderer';
 
@@ -119,6 +120,7 @@ export interface PlayerController {
   isPlaying: boolean;
   recording: boolean;
   recordBusy: boolean;
+  demoBusy: boolean;
   recorderSupported: boolean;
   recordStatus: string;
   notice: { message: string; tone: NoticeTone };
@@ -133,11 +135,13 @@ export interface PlayerController {
   historyPage: number;
   historyPageSize: number;
   historyPageCount: number;
+  clipboardBusy: boolean;
   visibleHistoryEntries: AssetHistoryEntry[];
   actions: {
     loadAudio: (file: File) => void;
     loadCover: (file: File) => void;
     loadLyrics: (file: File) => Promise<void>;
+    loadDemoAssets: () => Promise<void>;
     setTitle: (value: string) => void;
     setArtist: (value: string) => void;
     toggleSyncPanel: () => void;
@@ -149,6 +153,9 @@ export interface PlayerController {
     saveHistory: () => Promise<void>;
     restoreHistory: (id: string) => Promise<void>;
     deleteHistory: (id: string) => Promise<void>;
+    copyHistory: (id: string) => Promise<void>;
+    importClipboard: () => Promise<void>;
+    importClipboardText: (text: string) => Promise<void>;
     setHistoryPage: (page: number) => void;
     setHistoryPageSize: (pageSize: number) => void;
   };
@@ -222,9 +229,10 @@ export function usePlayerController(): PlayerController {
   const [isPlaying, setIsPlaying] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordBusy, setRecordBusy] = useState(false);
+  const [demoBusy, setDemoBusy] = useState(false);
   const [recorderSupported, setRecorderSupported] = useState(false);
   const [recordStatus, setRecordStatus] = useState('未载入音频');
-  const [notice, setNoticeState] = useState<{ message: string; tone: NoticeTone }>({ message: '演示素材载入中…', tone: 'neutral' });
+  const [notice, setNoticeState] = useState<{ message: string; tone: NoticeTone }>({ message: '请选择音频、封面和歌词，或手动载入演示素材。', tone: 'neutral' });
   const [download, setDownload] = useState<{ mp4?: string; webm?: string }>({});
   const [downloadNames, setDownloadNames] = useState<{ mp4?: string; webm?: string }>({});
   const [syncPanelOpen, setSyncPanelOpen] = useState(false);
@@ -234,6 +242,7 @@ export function usePlayerController(): PlayerController {
   const [historyEntries, setHistoryEntries] = useState<AssetHistoryEntry[]>(() => historyStoreRef.current.list());
   const [historyPage, setHistoryPageState] = useState(1);
   const [historyPageSize, setHistoryPageSizeState] = useState(5);
+  const [clipboardBusy, setClipboardBusy] = useState(false);
   const supportsHistory = useMemo(() => supportsRememberedAssets(), []);
 
   const setNotice = useCallback((message: string, tone: NoticeTone): void => {
@@ -321,6 +330,8 @@ export function usePlayerController(): PlayerController {
   }, [setNotice]);
 
   const loadDemoAssets = useCallback(async (): Promise<void> => {
+    const initialFiles = filesRef.current;
+    setDemoBusy(true);
     try {
       const publicUrl = (name: string) => `${import.meta.env.BASE_URL}demo/${name}`;
       const [audioResponse, lyricsResponse, coverResponse] = await Promise.all([
@@ -330,13 +341,17 @@ export function usePlayerController(): PlayerController {
       ]);
       if (!audioResponse.ok || !lyricsResponse.ok || !coverResponse.ok) throw new Error('演示素材不存在');
       const [audioBlob, lyricsText, coverBlob] = await Promise.all([audioResponse.blob(), lyricsResponse.text(), coverResponse.blob()]);
+      if (filesRef.current !== initialFiles) {
+        setNotice('已保留新选择的素材，演示素材未替换当前内容。', 'neutral');
+        return;
+      }
       loadAudio(new File([audioBlob], 'Auld Lang Syne.ogg', { type: 'audio/ogg' }));
       loadCover(new File([coverBlob], 'Auld Lang Syne-cover.png', { type: 'image/png' }));
       await loadLyrics(new File([lyricsText], 'Auld Lang Syne.lrc', { type: 'text/plain' }));
-      setNotice('已自动载入公版演示素材，点击播放查看同步效果。', 'success');
+      setNotice('已载入公版演示素材，点击播放查看同步效果。', 'success');
     } catch {
       setNotice('演示素材载入失败，你仍可以通过右侧选择自己的文件。', 'neutral');
-    }
+    } finally { setDemoBusy(false); }
   }, [loadAudio, loadCover, loadLyrics, setNotice]);
 
   const refreshHistory = useCallback(() => {
@@ -439,6 +454,62 @@ export function usePlayerController(): PlayerController {
       setNotice(error instanceof Error ? error.message : '历史记录删除失败，请重试。', 'error');
     }
   }, [refreshHistory, setNotice]);
+
+  const copyHistory = useCallback(async (id: string): Promise<void> => {
+    setClipboardBusy(true);
+    try {
+      if (!navigator.clipboard) throw new Error('当前浏览器不支持剪贴板，请使用 HTTPS 或 localhost 的 Chrome / Edge。');
+      const contents = (async () => {
+        const snapshot = await historyStoreRef.current.getSnapshot(id);
+        if (!snapshot) throw new Error('找不到这条素材记录。');
+        const { source, entry } = snapshot;
+        const files = source.handles
+          ? { audio: await readRememberedAsset(source.handles.audio), cover: await readRememberedAsset(source.handles.cover), lyrics: await readRememberedAsset(source.handles.lyrics) }
+          : source.files;
+        if (!files) throw new Error('找不到素材文件，请重新选择并保存。');
+        return serializeAssetGroup(entry, files);
+      })();
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
+        const item = new ClipboardItem({ 'text/plain': contents.then((text) => new Blob([text], { type: 'text/plain' })) });
+        await navigator.clipboard.write([item]);
+      } else {
+        await navigator.clipboard.writeText(await contents);
+      }
+      setNotice('素材组已复制，可在其他 Open Karaoke 页面中导入。', 'success');
+    } catch (error) {
+      setNotice(error instanceof Error ? `复制失败：${error.message}` : '复制失败，请检查文件和剪贴板权限。', 'error');
+    } finally { setClipboardBusy(false); }
+  }, [setNotice]);
+
+  const importClipboardText = useCallback(async (text: string): Promise<void> => {
+    setClipboardBusy(true);
+    try {
+      const { metadata, files } = deserializeAssetGroup(text);
+      if (classifyAsset(files.audio) !== 'audio' || classifyAsset(files.cover) !== 'cover' || classifyAsset(files.lyrics) !== 'lyrics') throw new Error('素材组需要包含有效的音频、封面和 LRC 文件。');
+      const entry: AssetHistoryEntry = {
+        id: createHistoryId(), label: metadata.label || metadata.songTitle || '未命名素材组', createdAt: Date.now(),
+        audioName: files.audio.name, coverName: files.cover.name, lyricsName: files.lyrics.name,
+        songTitle: metadata.songTitle, artistName: metadata.artistName, lyricsOffsetMs: metadata.lyricsOffsetMs,
+      };
+      await historyStoreRef.current.save(entry, { files });
+      refreshHistory();
+      setHistoryPageState(1);
+      setNotice(`已导入素材组“${entry.label}”，点击记录即可载入。`, 'success');
+    } catch (error) {
+      setNotice(error instanceof Error ? `导入失败：${error.message}` : '导入失败，请确认剪贴板中是素材组。', 'error');
+    } finally { setClipboardBusy(false); }
+  }, [refreshHistory, setNotice]);
+
+  const importClipboard = useCallback(async (): Promise<void> => {
+    setClipboardBusy(true);
+    try {
+      if (!navigator.clipboard?.readText) throw new Error('浏览器不支持直接读取剪贴板');
+      const text = await navigator.clipboard.readText();
+      await importClipboardText(text);
+    } catch {
+      setNotice('无法读取剪贴板，请在下方“手动粘贴导入”中按 Ctrl+V，或允许浏览器访问剪贴板。', 'error');
+    } finally { setClipboardBusy(false); }
+  }, [importClipboardText, setNotice]);
 
   const setTitle = useCallback((value: string): void => {
     titleManualRef.current = true;
@@ -596,19 +667,16 @@ export function usePlayerController(): PlayerController {
   }, [refs.audio, setNotice, stopRecording]);
 
   useEffect(() => {
-    setRecorderSupported(() => {
-      try {
-        const capabilities = getRecorderCapabilities();
-        return capabilities.canvasCapture && capabilities.audioCapture && capabilities.mediaRecorder;
-      } catch {
-        return false;
-      }
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!recorderSupported) setNotice('录制需要最新版 Chrome / Edge，并且页面必须运行在 localhost 或 HTTPS。', 'error');
-  }, [recorderSupported, setNotice]);
+    let supported = false;
+    try {
+      const capabilities = getRecorderCapabilities();
+      supported = capabilities.canvasCapture && capabilities.audioCapture && capabilities.mediaRecorder;
+    } catch {
+      supported = false;
+    }
+    setRecorderSupported(supported);
+    if (!supported) setNotice('视频录制需要支持媒体捕获的 Chrome / Edge，并且页面必须运行在 localhost 或 HTTPS。', 'error');
+  }, [setNotice]);
 
   useEffect(() => {
     if (!isPlaying && !recording) return undefined;
@@ -662,12 +730,6 @@ export function usePlayerController(): PlayerController {
     return () => window.removeEventListener('resize', onResize);
   }, [draw]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const timer = window.setTimeout(() => { if (!cancelled) void loadDemoAssets(); }, 0);
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [loadDemoAssets]);
-
   useEffect(() => () => {
     Object.values(objectUrlsRef.current).forEach((url) => { if (url) URL.revokeObjectURL(url); });
     Object.values(downloadUrlsRef.current).forEach((url) => { if (url) URL.revokeObjectURL(url); });
@@ -693,6 +755,7 @@ export function usePlayerController(): PlayerController {
     isPlaying,
     recording,
     recordBusy,
+    demoBusy,
     recorderSupported,
     recordStatus,
     notice,
@@ -707,11 +770,13 @@ export function usePlayerController(): PlayerController {
     historyPage: safeHistoryPage,
     historyPageSize,
     historyPageCount: pageCount,
+    clipboardBusy,
     visibleHistoryEntries,
     actions: {
       loadAudio,
       loadCover,
       loadLyrics,
+      loadDemoAssets,
       setTitle,
       setArtist,
       toggleSyncPanel: () => setSyncPanelOpen((value) => !value),
@@ -723,6 +788,9 @@ export function usePlayerController(): PlayerController {
       saveHistory,
       restoreHistory,
       deleteHistory,
+      copyHistory,
+      importClipboard,
+      importClipboardText,
       setHistoryPage: (page) => setHistoryPageState(Math.max(1, Math.min(pageCount, page))),
       setHistoryPageSize: (size) => {
         if ([5, 10, 20].includes(size)) {

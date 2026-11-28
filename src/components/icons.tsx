@@ -54,6 +54,10 @@ export function CloseIcon(props: IconProps) {
   return <Icon {...props}><path stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" d="M6 18 18 6M6 6l12 12" /></Icon>;
 }
 
+export function CopyIcon(props: IconProps) {
+  return <Icon {...props}><rect x="8" y="8" width="11" height="12" rx="2" stroke="currentColor" strokeWidth="1.5" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></Icon>;
+}
+
 export function DotIcon(props: IconProps) {
   return <svg viewBox="0 0 8 8" aria-hidden="true" {...props}><circle cx="4" cy="4" r="3" fill="currentColor" /></svg>;
 }

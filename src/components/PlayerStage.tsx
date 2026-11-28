@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import type { PlayerController } from '../hooks/use-player-controller';
 import { formatTime } from '../lib/time';
 import { ArrowLeftIcon, ArrowRightIcon, DotIcon, SettingsIcon } from './icons';
 import { LyricsViewport } from './LyricsViewport';
+import { VoiceRecorder } from './VoiceRecorder';
 
 interface PlayerStageProps {
   controller: PlayerController;
@@ -9,6 +11,7 @@ interface PlayerStageProps {
 
 export function PlayerStage({ controller }: PlayerStageProps) {
   const { refs, actions } = controller;
+  const [voiceBusy, setVoiceBusy] = useState(false);
   const coverReady = controller.coverName !== '选择 JPG / PNG';
   const offsetSeconds = Math.abs(controller.lyricsOffsetMs) / 1000;
   const offsetHint = controller.lyricsOffsetMs === 0
@@ -95,12 +98,12 @@ export function PlayerStage({ controller }: PlayerStageProps) {
       </div>
 
       <div className="player-controls">
-        <audio ref={refs.audio} controls preload="metadata" />
+        <audio ref={refs.audio} controls={!voiceBusy} preload="metadata" />
         <div className="control-toolbar">
           <div className="time-readout" aria-label="播放进度"><span>{formatTime(controller.currentTime)}</span><span className="time-divider">/</span><span>{formatTime(controller.duration)}</span></div>
           <div className="record-actions">
             <span className="record-status">{controller.recordStatus}</span>
-            <button className={`record-button${controller.recording ? ' is-recording' : ''}`} type="button" disabled={controller.recordBusy || !controller.recorderSupported || controller.audioName === '选择 MP3 / OGG / WAV'} onClick={actions.startOrStopRecording}>
+            <button className={`record-button${controller.recording ? ' is-recording' : ''}`} type="button" disabled={voiceBusy || controller.recordBusy || !controller.recorderSupported || controller.audioName === '选择 MP3 / OGG / WAV'} onClick={actions.startOrStopRecording}>
               <svg className="record-icon" viewBox="0 0 10 10" aria-hidden="true"><circle className="record-ready" cx="5" cy="5" r="3.5" /><rect className="record-stop" x="2" y="2" width="6" height="6" rx="1" /></svg>
               <span>{controller.recording ? '停止录制' : '开始录制'}</span>
             </button>
@@ -108,6 +111,7 @@ export function PlayerStage({ controller }: PlayerStageProps) {
             {controller.download.webm && <a className="download-link" href={controller.download.webm} download={controller.downloadNames.webm}>下载 WebM</a>}
           </div>
         </div>
+        <VoiceRecorder audio={refs.audio} title={controller.title} hasAudio={controller.audioName !== '选择 MP3 / OGG / WAV'} videoBusy={controller.recording || controller.recordBusy} onActiveChange={setVoiceBusy} />
       </div>
     </section>
   );

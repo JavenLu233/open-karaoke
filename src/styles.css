@@ -946,6 +946,23 @@ audio {
   text-underline-offset: 4px;
 }
 
+.voice-recorder { margin-top: 24px; padding-top: 22px; border-top: 1px solid rgba(240, 228, 214, 0.14); }
+.voice-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.voice-heading h3 { margin: 4px 0 0; font-size: 16px; font-weight: 500; }
+.voice-format { color: var(--gold); font: 10px 'DM Mono', monospace; letter-spacing: 0.08em; }
+.voice-copy, .voice-status, .voice-detail { color: var(--subtle); font-size: 12px; line-height: 1.7; }
+.voice-copy { margin: 12px 0 16px; }
+.voice-options { display: flex; align-items: end; gap: 12px; }
+.voice-options .export-field { flex: 1; min-width: 0; }
+.voice-authorize { min-height: 38px; padding: 0 14px; border: 1px solid rgba(240, 228, 214, 0.2); border-radius: 2px; background: transparent; color: var(--ink); cursor: pointer; }
+.voice-authorize:disabled { opacity: 0.45; cursor: not-allowed; }
+.voice-meter-row { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--subtle); font-size: 12px; }
+.voice-meter-row meter { flex: 1; width: 100%; height: 12px; accent-color: var(--gold); }
+.voice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 18px; }
+.voice-status { margin: 12px 0 0; color: var(--ink); }
+.voice-detail { margin: 6px 0 0; }
+@media (max-width: 520px) { .voice-options { align-items: stretch; flex-direction: column; } .voice-authorize { align-self: flex-start; } }
+
 .asset-panel {
   padding: 28px;
 }
@@ -1090,6 +1107,9 @@ h2 {
 .upload-list {
   border-top: 1px solid var(--line);
 }
+
+.demo-assets { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.demo-assets span { color: var(--subtle); font-size: 10px; }
 
 .upload-row {
   position: relative;
@@ -1370,11 +1390,11 @@ h2 {
   white-space: nowrap;
 }
 
+.asset-history-copy-button,
 .asset-history-delete {
   width: 26px;
   height: 26px;
   flex: 0 0 auto;
-  margin-right: 7px;
   border: 1px solid transparent;
   border-radius: 50%;
   color: var(--subtle);
@@ -1384,6 +1404,9 @@ h2 {
   transition: color 180ms ease, border-color 180ms ease, background 180ms ease;
 }
 
+.asset-history-delete { margin-right: 7px; }
+
+.asset-history-copy-button svg,
 .asset-history-delete svg {
   display: block;
   width: 14px;
@@ -1394,6 +1417,20 @@ h2 {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+.asset-history-copy-button:hover {
+  border-color: rgba(202, 161, 109, 0.45);
+  color: var(--gold);
+  background: rgba(202, 161, 109, 0.1);
+}
+
+.history-clipboard { margin-top: 14px; }
+.history-clipboard > .history-button { width: 100%; }
+.history-clipboard details { margin-top: 10px; color: var(--muted); font-size: 11px; }
+.history-clipboard summary { cursor: pointer; color: var(--gold); }
+.history-clipboard label { display: block; margin-top: 10px; color: var(--subtle); line-height: 1.5; }
+.history-clipboard textarea { box-sizing: border-box; width: 100%; min-height: 58px; margin-top: 7px; padding: 8px; border: 1px solid rgba(240, 228, 214, 0.14); border-radius: 2px; background: rgba(255, 255, 255, 0.035); color: var(--ink); resize: vertical; }
+.history-clipboard textarea:focus { border-color: var(--gold); outline: none; }
 
 .asset-history-delete:hover {
   border-color: rgba(199, 120, 96, 0.45);
