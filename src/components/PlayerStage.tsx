@@ -12,6 +12,7 @@ interface PlayerStageProps {
 export function PlayerStage({ controller }: PlayerStageProps) {
   const { refs, actions } = controller;
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceMeterTarget, setVoiceMeterTarget] = useState<HTMLDivElement | null>(null);
   const coverReady = controller.coverName !== '选择 JPG / PNG';
   const offsetSeconds = Math.abs(controller.lyricsOffsetMs) / 1000;
   const offsetHint = controller.lyricsOffsetMs === 0
@@ -20,6 +21,7 @@ export function PlayerStage({ controller }: PlayerStageProps) {
 
   return (
     <section className="player-card" aria-label="播放器预览">
+      <div ref={setVoiceMeterTarget} className="voice-meter-dock" />
       <div id="playerStage" ref={refs.stage} className={`player-stage canvas-preview${controller.recording ? ' recording-mode' : ''}`}>
         <canvas id="recordingCanvas" ref={refs.canvas} width="1920" height="1080" aria-hidden="true" />
         <div className="stage-grid" aria-hidden="true" />
@@ -111,7 +113,7 @@ export function PlayerStage({ controller }: PlayerStageProps) {
             {controller.download.webm && <a className="download-link" href={controller.download.webm} download={controller.downloadNames.webm}>下载 WebM</a>}
           </div>
         </div>
-        <VoiceRecorder audio={refs.audio} title={controller.title} hasAudio={controller.audioName !== '选择 MP3 / OGG / WAV'} videoBusy={controller.recording || controller.recordBusy} onActiveChange={setVoiceBusy} />
+        <VoiceRecorder audio={refs.audio} title={controller.title} hasAudio={controller.audioName !== '选择 MP3 / OGG / WAV'} videoBusy={controller.recording || controller.recordBusy} onActiveChange={setVoiceBusy} meterTarget={voiceMeterTarget} />
       </div>
     </section>
   );

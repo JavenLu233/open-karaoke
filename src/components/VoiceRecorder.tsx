@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import workletUrl from '../worklets/voice-capture.js?url&no-inline';
 import { encodeMonoWav } from '../lib/wav';
+import { formatTime } from '../lib/time';
 import { readVoiceQuality, saveVoiceQuality, VOICE_QUALITIES, type VoiceQuality } from '../lib/voice-quality';
 
 interface Session {
@@ -11,6 +13,8 @@ interface Session {
   node: AudioWorkletNode;
   chunks: Float32Array[];
   bitDepth: 16 | 24;
+  playbackStartTime: number;
+  startMode: 'beginning' | 'current';
   firstFrame?: number;
   playTime?: number;
   finishing: boolean;
@@ -29,12 +33,19 @@ interface Props {
   hasAudio: boolean;
   videoBusy: boolean;
   onActiveChange: (active: boolean) => void;
+  meterTarget: HTMLElement | null;
 }
 
 function describeError(error: unknown): string {
   if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'SecurityError')) return '麦克风访问被拒绝。请在浏览器站点设置中允许麦克风；如果右侧内置浏览器无法授权，请用 Chrome 或 Edge 打开本页面，并检查 Windows 的麦克风隐私设置。';
   if (error instanceof DOMException && error.name === 'NotFoundError') return '未找到麦克风，请检查设备连接。';
   return error instanceof Error ? error.message : '录音失败，请检查麦克风后重试。';
+}
+
+function formatPreciseTime(seconds: number): string {
+  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  const hundredths = Math.floor((safe % 1) * 100);
+  return `${formatTime(safe)}.${String(hundredths).padStart(2, '0')}`;
 }
 
 function createVoiceContext(sampleRate: number): AudioContext {
@@ -52,7 +63,7 @@ function describeCapture(track: MediaStreamTrack, context: AudioContext, quality
   return `${output} · 浏览器输入轨道：${inputRate} · 浏览器语音处理：${status}${conversion}`;
 }
 
-export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChange }: Props) {
+export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChange, meterTarget }: Props) {
   const sessionRef = useRef<Session | null>(null);
   const previewRef = useRef<Preview | null>(null);
   const previewGeneration = useRef(0);
@@ -65,7 +76,7 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
   const [active, setActive] = useState(false);
   const [previewActive, setPreviewActive] = useState(false);
   const [peak, setPeak] = useState(0);
-  const [status, setStatus] = useState('选择麦克风后，从歌曲开头播放并录制独立人声。');
+  const [status, setStatus] = useState('选择麦克风后，可从头或从当前进度录制独立人声。');
   const [settings, setSettings] = useState('');
   const [download, setDownload] = useState<{ url: string; name: string }>();
   const [alignment, setAlignment] = useState('');
@@ -133,10 +144,12 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
       const url = URL.createObjectURL(blob);
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
       urlRef.current = url;
-      setDownload({ url, name: `${(title || '人声').replace(/[\\/:*?"<>|]/g, '_')}-人声.wav` });
+      const suffix = session.startMode === 'current' ? `-从${formatTime(session.playbackStartTime).replace(':', '分')}秒` : '-从头';
+      setDownload({ url, name: `${(title || '人声').replace(/[\\/:*?"<>|]/g, '_')}-人声${suffix}.wav` });
       const lead = session.playTime !== undefined && session.firstFrame !== undefined
         ? Math.max(0, session.playTime - session.firstFrame / session.context.sampleRate) : undefined;
-      setAlignment(lead === undefined ? '导入 AU 后请听音或观察波形对齐伴奏。' : `伴奏大约从人声文件的 ${lead.toFixed(2)} 秒处开始；声卡延迟可能造成额外偏移，请在 AU 中微调。`);
+      const position = formatPreciseTime(session.playbackStartTime);
+      setAlignment(lead === undefined ? `本段从伴奏约 ${position} 开始；导入 AU 后请听音或观察波形对齐。` : `伴奏约 ${position} 对应人声文件的 ${lead.toFixed(2)} 秒处；声卡延迟可能造成额外偏移，请在 AU 中微调。`);
       setStatus(`${reason} ${complete ? '人声 WAV 已生成，请点击下载保存。' : '采集未正常结束，已保存收到的部分，请检查尾部是否完整。'}`);
     } catch (error) {
       if (mountedRef.current) setStatus(describeError(error));
@@ -203,16 +216,20 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
     } finally { if (mountedRef.current && generation === previewGeneration.current) setBusy(false); }
   };
 
-  const start = async () => {
+  const start = async (mode: 'beginning' | 'current') => {
     const player = audio.current;
     if (!player?.src || !navigator.mediaDevices?.getUserMedia) { setStatus('请先载入伴奏，并使用 HTTPS 或 localhost 的 Chrome / Edge。'); return; }
+    if (mode === 'current' && (player.ended || (Number.isFinite(player.duration) && player.currentTime >= player.duration))) {
+      setStatus('伴奏已到结尾，请先拖动进度或选择从头录制。');
+      return;
+    }
     stopPreview();
     setBusy(true); onActiveChange(true); setStatus('正在准备麦克风…'); setSettings('');
     let stream: MediaStream | undefined;
     let context: AudioContext | undefined;
     try {
       player.pause();
-      player.currentTime = 0;
+      if (mode === 'beginning') player.currentTime = 0;
       stream = await navigator.mediaDevices.getUserMedia({ audio: {
         ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
         channelCount: { ideal: 1 }, sampleRate: { ideal: VOICE_QUALITIES[quality].sampleRate },
@@ -227,7 +244,7 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
       await context.resume();
       const source = context.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(context, 'voice-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-      const session: Session = { stream, context, source, node, chunks: [], bitDepth: VOICE_QUALITIES[quality].bitDepth, finishing: false, cleanupListeners: () => {} };
+      const session: Session = { stream, context, source, node, chunks: [], bitDepth: VOICE_QUALITIES[quality].bitDepth, playbackStartTime: player.currentTime, startMode: mode, finishing: false, cleanupListeners: () => {} };
       sessionRef.current = session;
       setSettings(describeCapture(track, context, quality));
       const firstSamples = new Promise<void>((resolve, reject) => {
@@ -245,7 +262,7 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
       source.connect(node); node.connect(context.destination);
       await firstSamples;
       if (!mountedRef.current) return;
-      const onPlaying = () => { session.playTime = session.context.currentTime; };
+      const onPlaying = () => { session.playTime = session.context.currentTime; session.playbackStartTime = player.currentTime; };
       player.addEventListener('playing', onPlaying, { once: true });
       session.cleanupListeners = () => player.removeEventListener('playing', onPlaying);
       await player.play();
@@ -263,7 +280,7 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
         player.removeEventListener('emptied', onSeek); track.removeEventListener('ended', onTrackEnd);
         node.removeEventListener('processorerror', onError);
       };
-      setActive(true); setStatus('正在录制人声，建议佩戴耳机并留意电平不要爆红。');
+      setActive(true); setStatus(`正在从伴奏 ${formatPreciseTime(session.playbackStartTime)} 录制人声，建议佩戴耳机并留意电平不要爆红。`);
     } catch (error) {
       const session = sessionRef.current;
       session?.cleanupListeners(); session?.source.disconnect(); session?.node.disconnect();
@@ -275,9 +292,9 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
     } finally { if (mountedRef.current) setBusy(false); }
   };
 
-  return <section className="voice-recorder" aria-label="人声录音">
+  return <>{meterTarget && createPortal(<div className="voice-meter-row"><span>麦克风电平</span><meter min={0} max={1} high={0.9} optimum={0.5} value={peak} aria-label="麦克风输入峰值" /><span className={peak >= 0.98 ? 'voice-meter-warning' : undefined}>{peak >= 0.98 ? '可能爆音' : active || previewActive ? peak > 0 ? `${(20 * Math.log10(peak)).toFixed(1)} dBFS` : '无输入' : '等待麦克风'}</span></div>, meterTarget)}<section className="voice-recorder" aria-label="人声录音">
     <div className="voice-heading"><div><span className="panel-kicker">VOCAL RECORDING</span><h3>人声录音</h3></div><span className="voice-format">WAV / PCM</span></div>
-    <p className="voice-copy">戴耳机听伴奏，录下独立人声，之后可导入 AU 剪辑。开始时伴奏会从头播放。</p>
+    <p className="voice-copy">戴耳机听伴奏，可选择从头或从当前进度录制；每次录音都会生成独立 WAV。</p>
     <div className="voice-options">
       <label className="export-field"><span>输入设备</span><select value={deviceId} disabled={busy || active || videoBusy} onChange={(event) => { const selected = event.target.value; setDeviceId(selected); if (previewActive) void startPreview(selected); }}><option value="">系统默认麦克风</option>{devices.filter((device) => device.deviceId && device.deviceId !== 'default').map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `麦克风 ${index + 1}`}</option>)}</select></label>
       <button className="voice-authorize" type="button" disabled={busy || active || videoBusy} onClick={() => { if (previewActive) { stopPreview(); setStatus('麦克风预览已关闭。'); } else void startPreview(deviceId); }}>{previewActive ? '关闭麦克风预览' : '授权并测试麦克风'}</button>
@@ -286,10 +303,9 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
       {Object.entries(VOICE_QUALITIES).map(([key, option]) => <option key={key} value={key}>{option.label}</option>)}
     </select></label>
     <p className="voice-detail">均为无损 PCM；高采样率文件更大，不会恢复麦克风没有采集到的细节。</p>
-    <div className="voice-meter-row"><span>输入电平</span><meter min={0} max={1} high={0.9} optimum={0.5} value={peak} aria-label="麦克风输入峰值" /><span>{peak >= 0.98 ? '可能爆音' : active || previewActive ? peak > 0 ? `${(20 * Math.log10(peak)).toFixed(1)} dBFS` : '无输入' : '等待麦克风'}</span></div>
-    <div className="voice-actions"><button className={`record-button${active ? ' is-recording' : ''}`} type="button" disabled={busy || videoBusy || (!active && !hasAudio)} onClick={() => active ? void finish('录音已停止。') : void start()}>{active ? '停止并生成人声 WAV' : '播放伴奏并录人声'}</button>{download && <a className="download-link" href={download.url} download={download.name}>下载人声 WAV</a>}</div>
+    <div className="voice-actions">{active ? <button className="record-button is-recording" type="button" disabled={busy} onClick={() => void finish('录音已停止。')}>停止并生成人声 WAV</button> : <><button className="record-button" data-voice-start="beginning" type="button" disabled={busy || videoBusy || !hasAudio} onClick={() => void start('beginning')}>从头录制人声</button><button className="record-button" data-voice-start="current" type="button" disabled={busy || videoBusy || !hasAudio} onClick={() => void start('current')}>从当前进度录制</button></>}{download && <a className="download-link" href={download.url} download={download.name}>下载人声 WAV</a>}</div>
     <p className="voice-status" role="status">{status}</p>
     {settings && <p className="voice-detail">{settings}</p>}
     {download && alignment && <p className="voice-detail">{alignment}</p>}
-  </section>;
+  </section></>;
 }
