@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import workletUrl from '../worklets/voice-capture.js?url&no-inline';
 import { encodeMonoWav } from '../lib/wav';
+import { readVoiceQuality, saveVoiceQuality, VOICE_QUALITIES, type VoiceQuality } from '../lib/voice-quality';
 
 interface Session {
   stream: MediaStream;
@@ -9,6 +10,7 @@ interface Session {
   source: MediaStreamAudioSourceNode;
   node: AudioWorkletNode;
   chunks: Float32Array[];
+  bitDepth: 16 | 24;
   firstFrame?: number;
   playTime?: number;
   finishing: boolean;
@@ -35,6 +37,21 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : '录音失败，请检查麦克风后重试。';
 }
 
+function createVoiceContext(sampleRate: number): AudioContext {
+  try { return new AudioContext({ sampleRate }); }
+  catch { return new AudioContext(); }
+}
+
+function describeCapture(track: MediaStreamTrack, context: AudioContext, quality: VoiceQuality): string {
+  const actual = track.getSettings();
+  const processing = [actual.echoCancellation, actual.noiseSuppression, actual.autoGainControl];
+  const status = processing.every((value) => value === false) ? '已关闭' : processing.some((value) => value === true) ? '部分仍开启' : '无法确认';
+  const inputRate = actual.sampleRate ? `${actual.sampleRate} Hz` : '未知';
+  const output = `WAV：${context.sampleRate} Hz / ${VOICE_QUALITIES[quality].bitDepth} 位 / 单声道`;
+  const conversion = context.sampleRate !== VOICE_QUALITIES[quality].sampleRate ? ' · 未能使用所选采样率' : actual.sampleRate && actual.sampleRate !== context.sampleRate ? ' · 存在采样率转换' : '';
+  return `${output} · 浏览器输入轨道：${inputRate} · 浏览器语音处理：${status}${conversion}`;
+}
+
 export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChange }: Props) {
   const sessionRef = useRef<Session | null>(null);
   const previewRef = useRef<Preview | null>(null);
@@ -43,6 +60,7 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
   const mountedRef = useRef(true);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceId, setDeviceId] = useState('');
+  const [quality, setQuality] = useState<VoiceQuality>(readVoiceQuality);
   const [busy, setBusy] = useState(false);
   const [active, setActive] = useState(false);
   const [previewActive, setPreviewActive] = useState(false);
@@ -110,7 +128,7 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
         session.node.port.postMessage('stop');
       });
       if (!session.chunks.length) throw new Error('没有收到麦克风数据，请检查输入设备。');
-      const blob = encodeMonoWav(session.chunks, session.context.sampleRate);
+      const blob = encodeMonoWav(session.chunks, session.context.sampleRate, session.bitDepth);
       if (!mountedRef.current) return;
       const url = URL.createObjectURL(blob);
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
@@ -133,7 +151,7 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
     }
   }, [audio, onActiveChange, title]);
 
-  const startPreview = async (selectedDevice: string) => {
+  const startPreview = async (selectedDevice: string, selectedQuality: VoiceQuality = quality) => {
     stopPreview();
     const generation = previewGeneration.current;
     setBusy(true);
@@ -143,12 +161,12 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前环境不支持麦克风，请使用 HTTPS 或 localhost 的 Chrome / Edge。');
       stream = await navigator.mediaDevices.getUserMedia({ audio: {
         ...(selectedDevice ? { deviceId: { exact: selectedDevice } } : {}),
-        channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 },
+        channelCount: { ideal: 1 }, sampleRate: { ideal: VOICE_QUALITIES[selectedQuality].sampleRate },
         echoCancellation: false, noiseSuppression: false, autoGainControl: false,
       } });
       if (!mountedRef.current || generation !== previewGeneration.current) { stream.getTracks().forEach((track) => track.stop()); return; }
       await refreshDevices();
-      context = new AudioContext();
+      context = createVoiceContext(VOICE_QUALITIES[selectedQuality].sampleRate);
       const source = context.createMediaStreamSource(stream);
       const analyser = context.createAnalyser();
       const silent = context.createGain();
@@ -175,6 +193,8 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
       }, { once: true });
       preview.frame = requestAnimationFrame(update);
       setPreviewActive(true);
+      const track = stream.getAudioTracks()[0];
+      if (track) setSettings(describeCapture(track, context, selectedQuality));
       setStatus('麦克风已授权，对着麦克风说话或唱歌，观察输入电平。');
     } catch (error) {
       stream?.getTracks().forEach((track) => track.stop());
@@ -195,24 +215,21 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
       player.currentTime = 0;
       stream = await navigator.mediaDevices.getUserMedia({ audio: {
         ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-        channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 },
+        channelCount: { ideal: 1 }, sampleRate: { ideal: VOICE_QUALITIES[quality].sampleRate },
         echoCancellation: false, noiseSuppression: false, autoGainControl: false,
       } });
       if (!mountedRef.current) { stream.getTracks().forEach((track) => track.stop()); return; }
       await refreshDevices();
       const track = stream.getAudioTracks()[0];
       if (!track) throw new Error('没有找到可用的麦克风音轨。');
-      try { context = new AudioContext({ sampleRate: 48000 }); }
-      catch { context = new AudioContext(); }
+      context = createVoiceContext(VOICE_QUALITIES[quality].sampleRate);
       await context.audioWorklet.addModule(workletUrl);
       await context.resume();
       const source = context.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(context, 'voice-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-      const session: Session = { stream, context, source, node, chunks: [], finishing: false, cleanupListeners: () => {} };
+      const session: Session = { stream, context, source, node, chunks: [], bitDepth: VOICE_QUALITIES[quality].bitDepth, finishing: false, cleanupListeners: () => {} };
       sessionRef.current = session;
-      const actual = track.getSettings();
-      const processing = [actual.echoCancellation, actual.noiseSuppression, actual.autoGainControl];
-      setSettings(`WAV：${context.sampleRate} Hz / 24 位 / 单声道 · 输入采样率：${actual.sampleRate ? `${actual.sampleRate} Hz` : '未知'} · 语音处理：${processing.every((value) => value === false) ? '已关闭' : processing.some((value) => value === true) ? '部分仍开启' : '无法确认'}`);
+      setSettings(describeCapture(track, context, quality));
       const firstSamples = new Promise<void>((resolve, reject) => {
         const timeout = window.setTimeout(() => reject(new Error('麦克风没有返回音频数据，请检查设备。')), 5000);
         node.port.onmessage = (event) => {
@@ -259,13 +276,17 @@ export function VoiceRecorder({ audio, title, hasAudio, videoBusy, onActiveChang
   };
 
   return <section className="voice-recorder" aria-label="人声录音">
-    <div className="voice-heading"><div><span className="panel-kicker">VOCAL RECORDING</span><h3>人声录音</h3></div><span className="voice-format">WAV / PCM 24-BIT</span></div>
+    <div className="voice-heading"><div><span className="panel-kicker">VOCAL RECORDING</span><h3>人声录音</h3></div><span className="voice-format">WAV / PCM</span></div>
     <p className="voice-copy">戴耳机听伴奏，录下独立人声，之后可导入 AU 剪辑。开始时伴奏会从头播放。</p>
     <div className="voice-options">
       <label className="export-field"><span>输入设备</span><select value={deviceId} disabled={busy || active || videoBusy} onChange={(event) => { const selected = event.target.value; setDeviceId(selected); if (previewActive) void startPreview(selected); }}><option value="">系统默认麦克风</option>{devices.filter((device) => device.deviceId && device.deviceId !== 'default').map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `麦克风 ${index + 1}`}</option>)}</select></label>
       <button className="voice-authorize" type="button" disabled={busy || active || videoBusy} onClick={() => { if (previewActive) { stopPreview(); setStatus('麦克风预览已关闭。'); } else void startPreview(deviceId); }}>{previewActive ? '关闭麦克风预览' : '授权并测试麦克风'}</button>
     </div>
-    <div className="voice-meter-row"><span>输入电平</span><meter min={0} max={1} high={0.9} optimum={0.5} value={peak} aria-label="麦克风输入峰值" /><span>{peak >= 0.98 ? '可能爆音' : active || previewActive ? `${Math.round(peak * 100)}%` : '等待麦克风'}</span></div>
+    <label className="export-field voice-quality" htmlFor="voiceQuality"><span>录音品质</span><select id="voiceQuality" value={quality} disabled={busy || active || videoBusy} onChange={(event) => { const next = event.target.value as VoiceQuality; if (!Object.hasOwn(VOICE_QUALITIES, next)) return; setQuality(next); saveVoiceQuality(next); if (previewActive) void startPreview(deviceId, next); else setSettings(''); }}>
+      {Object.entries(VOICE_QUALITIES).map(([key, option]) => <option key={key} value={key}>{option.label}</option>)}
+    </select></label>
+    <p className="voice-detail">均为无损 PCM；高采样率文件更大，不会恢复麦克风没有采集到的细节。</p>
+    <div className="voice-meter-row"><span>输入电平</span><meter min={0} max={1} high={0.9} optimum={0.5} value={peak} aria-label="麦克风输入峰值" /><span>{peak >= 0.98 ? '可能爆音' : active || previewActive ? peak > 0 ? `${(20 * Math.log10(peak)).toFixed(1)} dBFS` : '无输入' : '等待麦克风'}</span></div>
     <div className="voice-actions"><button className={`record-button${active ? ' is-recording' : ''}`} type="button" disabled={busy || videoBusy || (!active && !hasAudio)} onClick={() => active ? void finish('录音已停止。') : void start()}>{active ? '停止并生成人声 WAV' : '播放伴奏并录人声'}</button>{download && <a className="download-link" href={download.url} download={download.name}>下载人声 WAV</a>}</div>
     <p className="voice-status" role="status">{status}</p>
     {settings && <p className="voice-detail">{settings}</p>}

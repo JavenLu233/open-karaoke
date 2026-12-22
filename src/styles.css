@@ -954,6 +954,7 @@ audio {
 .voice-copy { margin: 12px 0 16px; }
 .voice-options { display: flex; align-items: end; gap: 12px; }
 .voice-options .export-field { flex: 1; min-width: 0; }
+.voice-quality { margin-top: 14px; }
 .voice-authorize { min-height: 38px; padding: 0 14px; border: 1px solid rgba(240, 228, 214, 0.2); border-radius: 2px; background: transparent; color: var(--ink); cursor: pointer; }
 .voice-authorize:disabled { opacity: 0.45; cursor: not-allowed; }
 .voice-meter-row { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--subtle); font-size: 12px; }

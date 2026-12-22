@@ -47,15 +47,21 @@ const { join } = require('node:path');
     await waitFor("document.querySelector('.voice-meter-row meter').value > 0");
     // Use a generated PCM track so the test does not depend on system Ogg codecs.
     await evaluate("(()=>{const n=48000*5,b=new ArrayBuffer(44+n*2),v=new DataView(b);for(const [o,s] of [[0,'RIFF'],[8,'WAVE'],[12,'fmt '],[36,'data']])for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));v.setUint32(4,36+n*2,true);v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,48000,true);v.setUint32(28,96000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);v.setUint32(40,n*2,true);document.querySelector('audio').src=URL.createObjectURL(new Blob([b],{type:'audio/wav'}));})()");
-    await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('播放伴奏并录人声')).click()");
-    await waitFor("document.querySelector('.voice-status')?.innerText.includes('正在录制人声')");
-    console.log('Recording:', await evaluate("document.querySelector('.voice-detail')?.innerText"));
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('停止并生成人声 WAV')).click()");
-    await waitFor("!!document.querySelector('.voice-actions a')");
-    const wav = await evaluate("(async()=>{const a=document.querySelector('.voice-actions a');const b=await (await fetch(a.href)).arrayBuffer();const v=new DataView(b);return {bytes:b.byteLength,format:v.getUint16(20,true),channels:v.getUint16(22,true),sampleRate:v.getUint32(24,true),bits:v.getUint16(34,true),data:v.getUint32(40,true)};})()");
-    console.log('WAV:', wav);
-    if (wav.format !== 1 || wav.channels !== 1 || wav.bits !== 24 || wav.data < 1000 || wav.bytes !== wav.data + 44) throw new Error('Invalid WAV');
+    for (const [quality, bits] of [['compact', 16], ['compatible', 16], ['standard', 24], ['high', 24]]) {
+      await waitFor("!document.querySelector('#voiceQuality').disabled");
+      await evaluate(`(()=>{const el=document.querySelector('#voiceQuality');el.value='${quality}';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      await waitFor("!document.querySelector('#voiceQuality').disabled");
+      await evaluate("window.previousWav=document.querySelector('.voice-actions a')?.href; Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('播放伴奏并录人声')).click()");
+      await waitFor("document.querySelector('.voice-status')?.innerText.includes('正在录制人声')");
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('停止并生成人声 WAV')).click()");
+      await waitFor("!!document.querySelector('.voice-actions a') && document.querySelector('.voice-actions a').href !== window.previousWav");
+      const wav = await evaluate("(async()=>{const a=document.querySelector('.voice-actions a');const b=await (await fetch(a.href)).arrayBuffer();const v=new DataView(b);return {bytes:b.byteLength,format:v.getUint16(20,true),channels:v.getUint16(22,true),sampleRate:v.getUint32(24,true),bits:v.getUint16(34,true),data:v.getUint32(40,true)};})()");
+      console.log(quality, 'WAV:', wav);
+      if (wav.format !== 1 || wav.channels !== 1 || wav.bits !== bits || wav.data < 1000 || wav.bytes !== wav.data + 44) throw new Error('Invalid WAV');
+      const detail = await evaluate("Array.from(document.querySelectorAll('.voice-detail')).map(e=>e.innerText).find(t=>t.includes('WAV：'))");
+      if (!detail?.includes(`${wav.sampleRate} Hz / ${bits} 位`)) throw new Error('Displayed WAV settings do not match the file');
+    }
     ws.close();
   } finally { browser.kill(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });
